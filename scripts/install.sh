@@ -3266,7 +3266,10 @@ try {
   const state = service?.runtime?.state;
   if (process.platform === "linux" && service?.loaded === false && state === "active") console.log("verify");
   else if (service?.loaded !== true) console.log(service?.loaded === false ? "unloaded" : "unknown");
-  else if (process.platform !== "linux" || state === "active" || state === "failed") console.log("restart" + port);
+  else if (state === "not running" && service.runtime.subState === "idle") {
+    // Re-register only when the installed plist keeps both startup flags off.
+    console.log(service.command?.manualLaunchAgent ? "refresh" + port : "stopped");
+  } else if (process.platform !== "linux" || state === "active" || state === "failed") console.log("restart" + port);
   else if (state === "activating" && service.runtime.subState === "auto-restart") console.log("verify");
   else console.log(state === "inactive" ? "stage" + port : "unknown");
 } catch {
@@ -3297,7 +3300,8 @@ refresh_gateway_service_if_loaded() {
             can_refresh_stopped_gateway "$claw" || return 0
             install_args+=(--stage-only)
             ;;
-        restart) ;;
+        restart|refresh) ;;
+        stopped) ui_info "Leaving the stopped Gateway and its service files unchanged"; return 0 ;;
         unknown) ui_warn "Could not check whether the Gateway was running; leaving it unchanged"; return 0 ;;
         *) return 0 ;;
     esac
@@ -3321,9 +3325,8 @@ refresh_gateway_service_if_loaded() {
     fi
     ui_success "Gateway service metadata refreshed"
 
-    # A non-staged install activates the replacement service. Keep the
-    # explicit lifecycle restart in the finalization phase so doctor/plugin
-    # changes can still be applied without restarting twice here.
+    # Reinstall registers an idle on-demand LaunchAgent without starting it.
+    # Probe only an active service and restart it after Doctor/plugin changes.
     if [[ "$mode" == restart ]]; then
         run_quiet_step "Probing gateway service" "$claw" gateway status --deep || true
     fi
@@ -3809,10 +3812,12 @@ install_with_bun() {
         if can_refresh_stopped_gateway "$OPENCLAW_BIN"; then
             run_quiet_step "Pinning stopped Gateway to Bun" "$OPENCLAW_BIN" "${pin_args[@]}" --stage-only || ui_warn "Could not refresh the stopped Gateway's service files. Check them with: $(openclaw_command_for_user "$OPENCLAW_BIN") gateway status --deep"
         fi
-    elif [[ "$mode" == restart ]]; then
+    elif [[ "$mode" == restart || "$mode" == refresh ]]; then
         run_quiet_step "Pinning existing Gateway to Bun" "$OPENCLAW_BIN" "${pin_args[@]}"
     elif [[ "$mode" == unknown ]]; then
         ui_warn "Could not check whether the Gateway was running; leaving it unchanged"
+    elif [[ "$mode" == stopped ]]; then
+        ui_info "Leaving the stopped Gateway on its current runtime"
     elif [[ "$mode" == unloaded && "$NO_ONBOARD" != 1 ]] && ! has_openclaw_config; then
         if is_promptable; then
             "$OPENCLAW_BIN" onboard --install-daemon --daemon-runtime bun <"$(controlling_tty_path)"
